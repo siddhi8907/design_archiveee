@@ -1,0 +1,32 @@
+{
+  "name": "dez-archive-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "dez-Archive storage, indexing and retrieval backend",
+  "scripts": {
+    "start": "tsx src/cli.ts serve",
+    "cli": "tsx src/cli.ts",
+    "demo": "tsx src/cli.ts demo",
+    "eval": "tsx src/cli.ts eval eval/demo-queries.json --tenant demo",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test test/*.test.ts",
+    "check": "npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.6.3",
+    "@electric-sql/pglite-pgvector": "^0.1.3",
+    "@huggingface/transformers": "^4.3.2",
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
+    "fflate": "^0.8.4",
+    "pg": "^8.23.1",
+    "sharp": "^0.35.6"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3"
+  }
+}

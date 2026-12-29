@@ -1,6 +1,7 @@
 import type { Db, Row } from "./db";
 import { toVector, type Embedder } from "./embed";
 import { splitName } from "./document";
+import { DESCENDANTS_SQL } from "./screens";
 
 export const MODES = ["keyword", "text", "visual", "hybrid", "rerank"] as const;
 export type Mode = (typeof MODES)[number];
@@ -39,6 +40,22 @@ export interface SearchResult {
     deepLink: string | null;
   };
   previewUrl: string;
+}
+
+export interface ScreenResult {
+  screenId: string;
+  score: number;
+  signals: Record<string, { rank: number; score: number }>;
+  name: string;
+  pageName: string;
+  assetCount: number;
+  /** The searchable description built from what is inside the screen. */
+  description: string;
+  source: { fileKey: string | null; fileName: string; nodeId: string; deepLink: string | null };
+  /** Picture of the whole screen, when the frame itself was archived too. */
+  previewUrl: string | null;
+  /** Every archived element inside the screen. */
+  assets: SearchResult[];
 }
 
 interface Hit {
@@ -119,6 +136,97 @@ export class Search {
     if (!row) return null;
     const hits = await this.nearestImages(tenant, JSON.parse(row.embedding), filters, limit + 1);
     return this.single(tenant, "image", hits.filter((h) => h.id !== elementUid).slice(0, limit));
+  }
+
+  /** Finds screens (top-level frames) by description and returns each with the assets inside it. */
+  async screens(tenant: string, query: string, limit = 5): Promise<ScreenResult[]> {
+    const q = query.trim();
+    let hits: Hit[];
+    let lists: Record<string, Hit[]> = {};
+    if (!q) {
+      hits = await this.db.query<Hit>(
+        "select id, 0::real as score from screens where tenant_id = $1 order by updated_at desc, id limit $2",
+        [tenant, limit],
+      );
+    } else {
+      lists = {
+        keyword: await this.screenKeyword(tenant, q, CANDIDATES),
+        text: await this.screenVector(tenant, q, CANDIDATES),
+      };
+      // Screens are few and their descriptions long, so the cross-encoder reads them all.
+      const head = fuse(Object.values(lists)).slice(0, RERANK_DEPTH);
+      const rows = await this.db.query("select id, document from screens where id = any($1::text[])", [head.map((h) => h.id)]);
+      const documents = new Map(rows.map((r) => [r.id, r.document as string]));
+      const scores = await this.embedder.rerank(q, head.map((h) => documents.get(h.id) ?? ""));
+      const reranked = head.map((h, i) => ({ id: h.id, score: scores[i] })).sort((a, b) => b.score - a.score);
+      lists.rerank = reranked;
+      hits = reranked.slice(0, limit);
+    }
+    const results: ScreenResult[] = [];
+    for (const hit of hits) {
+      const screen = await this.screen(tenant, hit.id);
+      if (!screen) continue;
+      const signals: ScreenResult["signals"] = {};
+      for (const [method, list] of Object.entries(lists)) {
+        const i = list.findIndex((h) => h.id === hit.id);
+        if (i >= 0) signals[method] = { rank: i + 1, score: list[i].score };
+      }
+      results.push({ ...screen, score: hit.score, signals });
+    }
+    return results;
+  }
+
+  /** One screen and everything archived inside it; null when unknown to this tenant. */
+  async screen(tenant: string, screenId: string): Promise<ScreenResult | null> {
+    const [row] = await this.db.query(
+      `select s.*, f.file_key, f.name as file_name, own.deep_link, own.content_sha256
+       from screens s join files f on f.id = s.file_id
+       left join elements own on own.file_id = s.file_id and own.node_id = s.node_id
+       where s.id = $1 and s.tenant_id = $2`,
+      [screenId, tenant],
+    );
+    if (!row) return null;
+    const children = await this.db.query(DESCENDANTS_SQL, [row.file_id, row.node_id]);
+    const assets = await this.hydrate(tenant, children.map((c) => ({ id: c.id, score: 0 })), {});
+    return {
+      screenId: row.id,
+      score: 0,
+      signals: {},
+      name: row.name,
+      pageName: row.page_name,
+      assetCount: assets.length,
+      description: row.document,
+      source: {
+        fileKey: row.file_key,
+        fileName: row.file_name,
+        nodeId: row.node_id,
+        deepLink: row.deep_link ?? linkToNode(assets.find((a) => a.source.deepLink)?.source.deepLink, row.node_id),
+      },
+      previewUrl: row.content_sha256 ? `/v1/assets/${row.content_sha256}` : null,
+      assets,
+    };
+  }
+
+  private screenKeyword(tenant: string, query: string, limit: number): Promise<Hit[]> {
+    return this.db.query<Hit>(
+      `with q as (select replace(plainto_tsquery('english', $2)::text, '&', '|')::tsquery as ts)
+       select s.id, (ts_rank(s.tsv, q.ts) + word_similarity($2, s.name))::real as score
+       from screens s, q
+       where s.tenant_id = $1 and (s.tsv @@ q.ts or word_similarity($2, s.name) >= 0.4)
+       order by score desc, s.id limit $3`,
+      [tenant, splitName(query), limit],
+    );
+  }
+
+  private async screenVector(tenant: string, query: string, limit: number): Promise<Hit[]> {
+    return this.db.query<Hit>(
+      `select s.id, (1 - (t.embedding <=> $2::vector))::real as score
+       from screens s
+       join screen_embeddings t on t.screen_id = s.id and t.model_id = $3 and t.input_md5 = md5(s.document)
+       where s.tenant_id = $1
+       order by t.embedding <=> $2::vector, s.id limit $4`,
+      [tenant, toVector(await this.embedder.embedQuery(query)), this.embedder.textModelId, limit],
+    );
   }
 
   private recent(tenant: string, filters: Filters, limit: number): Promise<Hit[]> {
@@ -225,6 +333,12 @@ export class Search {
       }];
     });
   }
+}
+
+/** A child's Figma link, pointed at another node of the same file instead. */
+function linkToNode(link: string | null | undefined, nodeId: string): string | null {
+  if (!link || !/node-id=[^&#]+/.test(link)) return null;
+  return link.replace(/node-id=[^&#]+/, `node-id=${encodeURIComponent(nodeId.replaceAll(":", "-"))}`);
 }
 
 /** Reciprocal rank fusion: combines rankings without comparing incompatible scores. */

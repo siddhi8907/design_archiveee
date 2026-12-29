@@ -6,6 +6,7 @@ const BATCH = 16;
 
 export interface IndexReport {
   texts: number;
+  screens: number;
   images: number;
   failed: Array<{ id: string; error: string }>;
   ms: number;
@@ -40,17 +41,18 @@ export class Indexer {
 
   private async drain(): Promise<IndexReport> {
     const started = performance.now();
-    const report: IndexReport = { texts: 0, images: 0, failed: [], ms: 0 };
+    const report: IndexReport = { texts: 0, screens: 0, images: 0, failed: [], ms: 0 };
     do {
       this.again = false;
       await this.texts(report);
+      await this.screens(report);
       await this.images(report);
     } while (this.again);
     report.ms = Math.round(performance.now() - started);
     return report;
   }
 
-  async pending(): Promise<{ texts: number; images: number }> {
+  async pending(): Promise<{ texts: number; screens: number; images: number }> {
     const [row] = await this.db.query(
       `select
          (select count(*)::int from elements e where not exists (
@@ -58,10 +60,13 @@ export class Indexer {
             where t.element_id = e.id and t.model_id = $1 and t.input_md5 = md5(e.document))) as texts,
          (select count(distinct (e.tenant_id, e.content_sha256))::int from elements e where not exists (
             select 1 from image_embeddings i
-            where i.tenant_id = e.tenant_id and i.sha256 = e.content_sha256 and i.model_id = $2)) as images`,
+            where i.tenant_id = e.tenant_id and i.sha256 = e.content_sha256 and i.model_id = $2)) as images,
+         (select count(*)::int from screens s where not exists (
+            select 1 from screen_embeddings t
+            where t.screen_id = s.id and t.model_id = $1 and t.input_md5 = md5(s.document))) as screens`,
       [this.embedder.textModelId, this.embedder.imageModelId],
     );
-    return { texts: row.texts, images: row.images };
+    return { texts: row.texts, screens: row.screens, images: row.images };
   }
 
   private async texts(report: IndexReport): Promise<void> {
@@ -86,6 +91,31 @@ export class Indexer {
         );
       }
       report.texts += rows.length;
+    }
+  }
+
+  private async screens(report: IndexReport): Promise<void> {
+    const model = this.embedder.textModelId;
+    for (;;) {
+      const rows = await this.db.query(
+        `select s.id, s.document, md5(s.document) as input_md5 from screens s
+         where not exists (
+           select 1 from screen_embeddings t
+           where t.screen_id = s.id and t.model_id = $1 and t.input_md5 = md5(s.document))
+         order by s.id limit ${BATCH}`,
+        [model],
+      );
+      if (!rows.length) return;
+      const vectors = await this.embedder.embedDocuments(rows.map((r) => r.document || "untitled screen"));
+      for (const [i, row] of rows.entries()) {
+        await this.db.query(
+          `insert into screen_embeddings (screen_id, model_id, input_md5, embedding) values ($1, $2, $3, $4::vector)
+           on conflict (screen_id, model_id) do update set
+             input_md5 = excluded.input_md5, embedding = excluded.embedding, created_at = now()`,
+          [row.id, model, row.input_md5, toVector(vectors[i])],
+        );
+      }
+      report.screens += rows.length;
     }
   }
 

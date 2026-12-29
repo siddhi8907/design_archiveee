@@ -46,6 +46,8 @@ the CLI. Embedding models run locally; the weights (about 220 MB) download on fi
 | `element_assets` | PNG or SVG belonging to an element |
 | `objects` | distinct file bytes |
 | `text_embeddings` | element and text model |
+| `screens` | top-level frame holding archived elements, with a searchable description |
+| `screen_embeddings` | screen and text model |
 | `image_embeddings` | distinct image and image model |
 | `staged_elements`, `staged_assets` | upload in progress; never searchable |
 
@@ -78,6 +80,22 @@ Columns and constraints are in [src/schema.sql](src/schema.sql).
 | `rerank` | Hybrid, then a text cross-encoder reorders the top 20 |
 
 - `POST /v1/search/image` with PNG or JPEG bytes finds designs that look like the image.
+
+### Screens
+
+A screen is a frame placed directly on a page, such as a phone frame. Every archived
+element inside it belongs to that screen, however deeply nested, grouped or not. The link
+comes from `nodes`. Each screen gets a description built from what it contains: names,
+types, colours and text. That description is searchable.
+
+- `GET /v1/screens/search?q=login screen with blue button&limit=5` returns the best
+  matching screens, each with all of its assets.
+- `GET /v1/screens/<screenId>` returns one screen and its assets.
+- `npm run cli -- screens login screen with blue button` does the same from the terminal.
+  `npm run demo` also loads a phone login screen into tenant `demo-screens` to try it on.
+
+Screens are rebuilt when an element in them is committed, and missing ones are built when
+the server or CLI starts. Elements placed directly on a page belong to no screen.
 - `GET /v1/elements/{elementUid}/similar` finds designs that look like an archived one.
 - `GET /v1/assets/{sha256}` returns the preview. Every result carries its `previewUrl`.
 

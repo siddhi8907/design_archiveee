@@ -68,12 +68,33 @@ const DESIGNS: Design[] = [
     svg: `<rect width="400" height="260" fill="#FFFFFF"/>${[90, 140, 110, 180].map((h, i) => `<rect x="${50 + i * 85}" y="${220 - h}" width="50" height="${h}" fill="#6366F1"/>`).join("")}<path d="M30 220h350" stroke="#9CA3AF" stroke-width="3"/>` },
 ];
 
-export async function loadDemo(archive: Archive, tenant: string): Promise<number> {
+// One phone screen with its parts, to show screen search ("login screen with blue button").
+// Kept in its own tenant so the element eval above keeps measuring the same 16 designs.
+const SCREEN_DESIGNS: Design[] = [
+  { id: "8:1", name: "logo/northwind-mark", type: "logo", size: [120, 120], palette: ["#2563EB"], section: "Login – Mobile",
+    svg: `<circle cx="60" cy="60" r="52" fill="#2563EB"/>${label(38, 78, 52, "#FFFFFF", "N", 700)}` },
+  { id: "8:2", name: "input/email", type: "component", size: [320, 56], palette: ["#F3F4F6", "#6B7280"], text: "Email address",
+    section: "Login – Mobile", svg: `<rect width="320" height="56" rx="10" fill="#F3F4F6"/>${label(18, 35, 18, "#6B7280", "Email address")}` },
+  { id: "8:3", name: "button/sign-in", type: "component", size: [320, 56], palette: ["#2563EB", "#FFFFFF"], text: "Sign in",
+    section: "Login – Mobile", svg: `<rect width="320" height="56" rx="10" fill="#2563EB"/>${label(126, 36, 20, "#FFFFFF", "Sign in", 700)}` },
+  { id: "8:4", name: "illustration/welcome", type: "illustration", size: [320, 200], palette: ["#DBEAFE", "#F59E0B"],
+    section: "Login – Mobile", svg: `<rect width="320" height="200" rx="16" fill="#DBEAFE"/><circle cx="160" cy="100" r="54" fill="#F59E0B"/>` },
+];
+
+export function loadDemo(archive: Archive, tenant: string): Promise<number> {
+  return load(archive, tenant, DESIGNS, "SyntheticDemo", "Synthetic demo", "demo-1");
+}
+
+export function loadScreenDemo(archive: Archive, tenant: string): Promise<number> {
+  return load(archive, tenant, SCREEN_DESIGNS, "SyntheticScreens", "Synthetic screens", "demo-screens-1");
+}
+
+async function load(
+  archive: Archive, tenant: string, designs: Design[], fileKey: string, fileName: string, clientBatchId: string,
+): Promise<number> {
   const exportedAt = "2026-01-01T00:00:00.000Z";
-  const { batchId } = await archive.createBatch(tenant, {
-    fileKey: "SyntheticDemo", fileName: "Synthetic demo", elementCount: DESIGNS.length, clientBatchId: "demo-1",
-  });
-  for (const d of DESIGNS) {
+  const { batchId } = await archive.createBatch(tenant, { fileKey, fileName, elementCount: designs.length, clientBatchId });
+  for (const d of designs) {
     const [width, height] = d.size;
     const png = await sharp(Buffer.from(
       `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">${d.svg}</svg>`,
@@ -95,7 +116,7 @@ export async function loadDemo(archive: Archive, tenant: string): Promise<number
       component: d.set
         ? { key: `demo-${d.id}`, setId: `set:${d.set}`, setName: d.set, variantProperties: d.variants ?? null, description: d.description ?? null }
         : null,
-      deepLink: null, pageName: "Page 1", fileKey: "SyntheticDemo", creator: null, exportedAt,
+      deepLink: null, pageName: "Page 1", fileKey, creator: null, exportedAt,
       contentHash: `sha256:${hash}`, contentHashScope: "png_1x",
       assetFiles: { png1x: { filename: `${clientElementId}.png`, mime: "image/png", bytes: png.length, sha256: hash, status: "ok" } },
       flags: { hasRaster: false, hasEffects: false, hasMissingFont: false, isMasked: false, isTopLevel: false, isTransparent: true, oversize: false },
@@ -109,5 +130,5 @@ export async function loadDemo(archive: Archive, tenant: string): Promise<number
     await archive.commitElement(tenant, batchId, clientElementId);
   }
   await archive.completeBatch(tenant, batchId, null);
-  return DESIGNS.length;
+  return designs.length;
 }

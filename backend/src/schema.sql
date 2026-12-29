@@ -158,3 +158,34 @@ create table if not exists image_embeddings (
   primary key (tenant_id, sha256, model_id),
   foreign key (tenant_id, sha256) references objects(tenant_id, sha256)
 );
+
+-- ── Screens: a top-level frame and every archived element inside it ─────────
+-- A screen is the direct child of a page that holds archived elements (e.g. a phone
+-- frame). Which elements belong to it comes from `nodes`; this row makes the screen
+-- itself searchable. Rebuilt from its elements whenever one of them is committed.
+
+create table if not exists screens (
+  id          text primary key,     -- scr_…, derived from (file_id, node_id)
+  tenant_id   text not null,
+  file_id     text not null,
+  node_id     text not null,
+  name        text not null,
+  page_name   text not null,
+  asset_count int not null,
+  document    text not null,        -- text that gets embedded
+  tsv         tsvector not null,
+  updated_at  timestamptz not null default now(),
+  unique (file_id, node_id),
+  foreign key (file_id, node_id) references nodes(file_id, node_id)
+);
+create index if not exists screens_tsv       on screens using gin (tsv);
+create index if not exists screens_name_trgm on screens using gin (name gin_trgm_ops);
+
+create table if not exists screen_embeddings (
+  screen_id   text not null references screens(id) on delete cascade,
+  model_id    text not null,
+  input_md5   text not null,
+  embedding   vector(384) not null,
+  created_at  timestamptz not null default now(),
+  primary key (screen_id, model_id)
+);

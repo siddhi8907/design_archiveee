@@ -6,6 +6,7 @@ import type { ArchiveStatus, AssetKind, ElementV3 } from "../../plugin/src/types
 import type { Db, Queryable } from "./db";
 import { buildDocument } from "./document";
 import { sha256, type ObjectStore } from "./objects";
+import { refreshScreen, screenNodeOf } from "./screens";
 
 export const ASSET_KINDS: readonly AssetKind[] = ["png1x", "png2x", "svg"];
 export const MAX_METADATA_BYTES = 64 * 1024;
@@ -241,6 +242,8 @@ export class Archive {
               element.renders[kind]?.scale ?? null],
           );
         }
+        const screen = screenNodeOf(element);
+        if (screen) await refreshScreen(q, tenant, batch.file_id, screen);
       }
       await q.query(
         `update staged_elements set committed_at = now(), archive_status = $3

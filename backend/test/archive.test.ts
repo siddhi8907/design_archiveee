@@ -74,14 +74,15 @@ test("indexing: identical images embed once, edits re-embed, failures do not blo
     importBundle(archive, "default", bundle(els, Object.fromEntries(els.map((e) => [e.assetFiles.png1x.filename, red]))));
   await load([a, b]);
   await indexer.run();
-  assert.deepEqual([embedder.texts, embedder.images], [2, 1]);
-  await indexer.run();
-  assert.deepEqual([embedder.texts, embedder.images], [2, 1]);
-
-  await load([{ ...a, name: "renamed", exportedAt: "2026-12-05T00:00:00.000Z" }]);
-  assert.deepEqual(await indexer.pending(), { texts: 1, images: 0 });
+  // Two element texts plus the description of their screen ("Icons").
+  assert.deepEqual([embedder.texts, embedder.images], [3, 1]);
   await indexer.run();
   assert.deepEqual([embedder.texts, embedder.images], [3, 1]);
+
+  await load([{ ...a, name: "renamed", exportedAt: "2026-12-05T00:00:00.000Z" }]);
+  assert.deepEqual(await indexer.pending(), { texts: 1, screens: 1, images: 0 });
+  await indexer.run();
+  assert.deepEqual([embedder.texts, embedder.images], [5, 1]);
 
   // Valid PNG header, unreadable body.
   const broken = Buffer.concat([(await png("blue")).subarray(0, 40), Buffer.from("garbage")]);
@@ -162,4 +163,47 @@ test("image preparation keeps white artwork visible and does not crop", async ()
 test("rank fusion rewards agreement between methods", () => {
   const h = (...ids: string[]) => ids.map((id) => ({ id, score: 0 }));
   assert.equal(fuse([h("a", "b"), h("c", "b")])[0].id, "b");
+});
+
+test("screens: found by description, returned with every asset inside, over HTTP too", async (t) => {
+  const { archive, indexer, search, db, url } = await setup(t);
+  const [blue, grey, red] = await Promise.all(["blue", "#dddddd", "red"].map((c) => png(c)));
+  const inLogin = (id: string, image: Buffer, name: string, extra: Partial<ElementV3> = {}) =>
+    element(id, image, { name, nodePath: ["Page 1", "Login", "Form", name], nodePathIds: ["0:1", "5:0", "5:9", id], ...extra });
+  const els = [
+    inLogin("5:1", blue, "button/sign-in", { elementType: "component", palette: ["#2563EB"], textContent: "Sign in" }),
+    inLogin("5:2", grey, "input/email", { elementType: "component", textContent: "Email" }),
+    // Ungrouped: directly inside the frame.
+    element("5:3", grey, { name: "logo", elementType: "logo", nodePath: ["Page 1", "Login", "logo"], nodePathIds: ["0:1", "5:0", "5:3"] }),
+    // A different screen.
+    element("6:1", red, { name: "Delete", elementType: "component", textContent: "Delete account",
+      nodePath: ["Page 1", "Settings", "Delete"], nodePathIds: ["0:1", "6:0", "6:1"] }),
+    // Top-level on its page: not part of any screen.
+    element("7:1", red, { name: "loose", nodePath: ["Page 1", "loose"], nodePathIds: ["0:1", "7:1"] }),
+  ];
+  const assets = Object.fromEntries(els.map((e, i) => [e.assetFiles.png1x.filename, [blue, grey, grey, red, red][i]]));
+  await importBundle(archive, "default", bundle(els, assets));
+  const report = await indexer.run();
+  assert.equal(report.screens, 2);
+
+  const [login, ...rest] = await search.screens("default", "login screen with blue sign in button");
+  assert.equal(login.name, "Login");
+  assert.equal(login.assetCount, 3);
+  assert.deepEqual(login.assets.map((a) => a.source.nodeId).sort(), ["5:1", "5:2", "5:3"]);
+  assert.match(login.description, /Colours: .*blue/);
+  assert.ok(rest.every((s) => s.name !== "Login"));
+  assert.equal((await search.screens("default", "delete account"))[0].name, "Settings");
+  assert.deepEqual(await search.screens("other", "login"), [], "tenants are isolated");
+
+  const found = await (await fetch(`${url}/v1/screens/search?q=login`)).json();
+  assert.equal(found.results[0].screenId, login.screenId);
+  const one = await (await fetch(`${url}/v1/screens/${login.screenId}`)).json();
+  assert.equal(one.assets.length, 3);
+  assert.equal((await fetch(`${url}/v1/screens/scr_nope`)).status, 404);
+
+  // Screens are rebuilt if missing, e.g. for data archived before they existed.
+  await db.query("delete from screens");
+  const { rebuildScreens } = await import("../src/screens");
+  assert.equal(await rebuildScreens(db), 2);
+  assert.equal(await rebuildScreens(db), 0);
 });

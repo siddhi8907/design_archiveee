@@ -25,7 +25,7 @@ export function createServer(options: ServerOptions): http.Server {
   const index = () => {
     indexer.run().then(
       (r) => {
-        if (r.texts || r.images) log(`indexed ${r.texts} texts, ${r.images} images in ${r.ms} ms`);
+        if (r.texts || r.screens || r.images) log(`indexed ${r.texts} texts, ${r.screens} screens, ${r.images} images in ${r.ms} ms`);
         for (const f of r.failed) log(`could not embed image ${f.id}: ${f.error}`);
       },
       (err) => log(`indexing failed, will retry on the next commit: ${err.message}`),
@@ -79,6 +79,17 @@ export function createServer(options: ServerOptions): http.Server {
       const { mode, filters, limit } = searchParams(url.searchParams);
       const results = await search.byText(tenant, url.searchParams.get("q") ?? "", mode, filters, limit);
       return json(res, 200, { mode, tookMs: Math.round(performance.now() - started), results });
+    }
+    if (key === "GET /v1/screens/search") {
+      const started = performance.now();
+      const { limit } = searchParams(url.searchParams, 5);
+      const results = await search.screens(tenant, url.searchParams.get("q") ?? "", limit);
+      return json(res, 200, { tookMs: Math.round(performance.now() - started), results });
+    }
+    if (req.method === "GET" && parts.length === 3 && parts[1] === "screens") {
+      const screen = await search.screen(tenant, parts[2]);
+      if (!screen) throw new ArchiveError(404, "Screen not found");
+      return json(res, 200, screen);
     }
     if (key === "POST /v1/search/image") {
       const started = performance.now();
@@ -201,7 +212,7 @@ function decodePath(pathname: string): string[] {
   }
 }
 
-function searchParams(params: URLSearchParams): { mode: Mode; filters: Filters; limit: number } {
+function searchParams(params: URLSearchParams, defaultLimit = 10): { mode: Mode; filters: Filters; limit: number } {
   const mode = (params.get("mode") ?? "hybrid") as Mode;
   if (!MODES.includes(mode)) throw new ArchiveError(400, `mode must be one of: ${MODES.join(", ")}`);
   const list = (name: string) => params.getAll(name).flatMap((v) => v.split(",")).map((v) => v.trim()).filter(Boolean);
@@ -213,7 +224,7 @@ function searchParams(params: URLSearchParams): { mode: Mode; filters: Filters; 
   };
   return {
     mode,
-    limit: Math.min(Math.max(int("limit") ?? 10, 1), 50),
+    limit: Math.min(Math.max(int("limit") ?? defaultLimit, 1), 50),
     filters: {
       types: list("type"),
       tags: list("tag"),
